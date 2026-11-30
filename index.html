@@ -2302,6 +2302,7 @@ function render(){
 /* ---------- INIT ---------- */
 async function startAuthenticatedApp(){
   const token=await ensureAccessToken();
+
   // Confirma a validade da sessão no Auth antes de liberar o conteúdo.
   const check=await fetch(SUPA_URL+'/auth/v1/user',{headers:authHeaders(token)});
   if(!check.ok){
@@ -2310,16 +2311,23 @@ async function startAuthenticatedApp(){
       if(!retry.ok) throw new Error('Sessão inválida. Entre novamente.');
     }else throw new Error('Sessão expirada. Entre novamente.');
   }
+
   document.body.classList.remove('auth-locked');
   document.getElementById('login-screen').style.display='none';
-  ROUTE=parseHash(location.hash);
-  render();
+
+  // Primeiro carrega os cadastros do Supabase.
   const ok=await syncFromSupabase();
-  if(ok){
-    const parsed=parseHash(location.hash); ROUTE=parsed;
-    if(parsed._notFound) toast('Extintor "'+parsed._notFound+'" não encontrado. Verifique o cadastro.');
-    render();
-  }else{
+
+  // Depois identifica o equipamento pelo código contido no QR Code.
+  ROUTE=parseHash(location.hash);
+
+  if(ROUTE._notFound){
+    toast('Extintor "'+ROUTE._notFound+'" não encontrado. Verifique o cadastro.');
+  }
+
+  render();
+
+  if(!ok){
     toast('Não foi possível sincronizar com o Supabase. Verifique sua conexão e tente novamente.');
   }
 }
