@@ -738,6 +738,23 @@ async function supaPost(table,body){ return supa('POST',table,body); }
 async function supaPatch(table,body,params){ return supa('PATCH',table,body,params); }
 async function supaDelete(table,params){ return supa('DELETE',table,null,params); }
 
+// Executa uma função transacional no Supabase e devolve o resultado.
+async function supaRpc(functionName, body){
+  const token=await ensureAccessToken();
+  const url=SUPA_URL+'/rest/v1/rpc/'+functionName;
+  const makeOptions=(accessToken)=>({
+    method:'POST',
+    headers:{...authHeaders(accessToken),'Content-Type':'application/json','Accept':'application/json'},
+    body:JSON.stringify(body||{})
+  });
+  let r=await fetch(url,makeOptions(token));
+  if(r.status===401 && await refreshAuthSession()){
+    r=await fetch(url,makeOptions(AUTH_SESSION.access_token));
+  }
+  if(!r.ok){ const t=await r.text(); throw new Error('Supabase RPC '+functionName+': '+t); }
+  return r.json();
+}
+
 /* ---------- STORAGE (localStorage como cache + Supabase como fonte de verdade) ---------- */
 const DB_KEY = 'ext_app_v1';
 
@@ -848,12 +865,27 @@ function hideSyncStatus(){ if(_syncEl) _syncEl.style.display='none'; }
 
 function uid(){ return 'id'+Date.now().toString(36)+Math.random().toString(36).slice(2,8); }
 
-async function nextCodigo(){
-  DB.seq=(DB.seq||0)+1;
-  const novoSeq=DB.seq;
-  try{ await supaPatch('configuracoes',{valor:String(novoSeq)},'chave=eq.seq'); }catch(e){}
+// O código é reservado e o equipamento é inserido na mesma transação
+// no banco. Assim, dois dispositivos não recebem a mesma numeração.
+async function cadastrarExtintorNoSupabase(ext){
+  const payload={
+    id:ext.id,
+    local_id:ext.localId||null,
+    tipo:ext.tipo,
+    capacidade:ext.capacidade||null,
+    numero_serie:ext.numeroSerie||null,
+    fabricante:ext.fabricante||null,
+    data_fabricacao:ext.dataFabricacao||null,
+    data_ultima_recarga_anual:ext.dataUltimaRecargaAnual||null,
+    data_ultimo_hidrostatico:ext.dataUltimoHidrostatico||null,
+    ponto_instalacao:ext.pontoInstalacao||null,
+    data_cadastro:ext.dataCadastro||todayISO()
+  };
+  const row=await supaRpc('cadastrar_extintor', {p_extintor:payload});
+  const salvo=rowToLocal(row);
+  DB.seq=Math.max(DB.seq||0, Number(String(salvo.codigo).replace(/^EXT-/i,''))||0);
   saveDBLocal();
-  return 'EXT-'+String(novoSeq).padStart(4,'0');
+  return salvo;
 }
 
 // ---- CRUD LOCAL → salva localmente e sobe para o Supabase ----
@@ -1097,9 +1129,16 @@ function nav(view, params){ ROUTE = {view, ...params}; location.hash = view; ren
 // #inspecao-form/EXT-0001 → {view:'inspecao-form', id: id_do_extintor}
 function parseHash(hash){
   const raw = (hash || '').replace(/^#/, '') || 'dashboard';
-  // formato novo do QR: #i/EXT-0001
+  // QR novo: identifica o cadastro pelo ID interno, que nunca se repete.
+  const idMatch=raw.match(/^e\/(.+)$/);
+  if(idMatch){
+    const id=decodeURIComponent(idMatch[1]).trim();
+    const ext=DB.extintores.find(e=>e.id===id);
+    if(ext) return {view:'inspecao-form',id:ext.id};
+    return {view:'inspecao',_notFound:'ID '+id};
+  }
+  // Compatibilidade com QRs antigos: #i/EXT-0001 e #inspecao-form/EXT-0001.
   let qrMatch = raw.match(/^i\/(.+)$/);
-  // compatibilidade com QRs antigos: #inspecao-form/EXT-0001
   if(!qrMatch) qrMatch = raw.match(/^inspecao-form\/(.+)$/);
   if(qrMatch){
     const codigo = decodeURIComponent(qrMatch[1]).trim();
@@ -1610,12 +1649,20 @@ function renderExtintorForm(existing){
       await atualizarExtintor(existing);
       toast('Extintor atualizado.'); nav('extintor-detalhe',{id:existing.id});
     } else {
-      const codigo = await nextCodigo();
-      const novo = {id:uid(), codigo, dataCadastro:todayISO(), ...data};
-      DB.extintores.push(novo);
-      await salvarExtintor(novo);
-      toast('Extintor cadastrado.');
-      nav('extintor-qr',{id:novo.id, fresh:true});
+      const novo = {id:uid(), dataCadastro:todayISO(), ...data};
+      const btn=document.getElementById('btn-save-ext');
+      btn.disabled=true; btn.textContent='Cadastrando…';
+      try{
+        const salvo=await cadastrarExtintorNoSupabase(novo);
+        DB.extintores.push(salvo);
+        saveDBLocal();
+        toast('Extintor '+salvo.codigo+' cadastrado.');
+        nav('extintor-qr',{id:salvo.id, fresh:true});
+      }catch(err){
+        console.error('Falha ao cadastrar extintor:',err);
+        toast('Não foi possível cadastrar o extintor. Nenhum código foi consumido. Verifique a conexão e tente novamente.');
+        btn.disabled=false; btn.textContent='Cadastrar e gerar QR Code';
+      }
     }
   };
 }
@@ -1717,8 +1764,8 @@ function qrSvg(text, cellSize){
    que a câmera nativa do celular abra diretamente o formulário. */
 const APP_BASE_URL = 'https://diegolvj15-sketch.github.io/panico-zer0';
 
-function qrUrlParaExtintor(codigo){
-  return APP_BASE_URL + '#i/' + encodeURIComponent(codigo);
+function qrUrlParaExtintor(id){
+  return APP_BASE_URL + '#e/' + encodeURIComponent(id);
 }
 function renderExtintorQR(id, fresh){
   const ext = DB.extintores.find(e=>e.id===id);
@@ -1732,7 +1779,7 @@ function renderExtintorQR(id, fresh){
       <button class="btn btn-primary" id="btn-print">${ICONS.print}Imprimir etiqueta</button>
     </div>
     <div class="printtag" style="width:220px;">
-      <div class="qr-inner">${qrSvg(qrUrlParaExtintor(ext.codigo), 6)}</div>
+      <div class="qr-inner">${qrSvg(qrUrlParaExtintor(ext.id), 6)}</div>
       <div class="pt-code">${ext.codigo}</div>
       <div class="pt-name">${local?local.nome:''}</div>
       <div class="pt-org">${DB.org} · Combate a incêndio</div>
@@ -1766,7 +1813,7 @@ function renderQRCodesPage(){
         ${exts.map(e=>{
           const local = DB.locais.find(l=>l.id===e.localId);
           return `<div class="printtag">
-            ${qrSvg(qrUrlParaExtintor(e.codigo),4)}
+            ${qrSvg(qrUrlParaExtintor(e.id),4)}
             <div class="pt-code">${e.codigo}</div>
             <div class="pt-name">${local?local.nome:''}</div>
             <div class="pt-org">${DB.org} · Combate a incêndio</div>
@@ -1874,7 +1921,7 @@ function renderInspecaoHub(){
           const u=new URL(texto); const parsed=parseHash(u.hash);
           if(parsed.view==='inspecao-form'&&parsed.id){stopScanner();scanning=false;toast('Extintor identificado.');nav('inspecao-form',{id:parsed.id});return;}
           if(parsed.view==='mangueira-inspecao'&&parsed.id){stopScanner();scanning=false;toast('Mangueira identificada.');nav('mangueira-inspecao',{id:parsed.id});return;}
-          const m=u.hash.match(/^#(?:i|inspecao-form|m)\/(.+)$/); if(m) codigo=decodeURIComponent(m[1]);
+          const m=u.hash.match(/^#(?:i|inspecao-form|m|e)\/(.+)$/); if(m) codigo=decodeURIComponent(m[1]);
         }catch(e){}
         const found=DB.extintores.find(e=>e.codigo.toLowerCase()===codigo.toLowerCase());
         const foundMang=(DB.mangueiras||[]).find(m=>m.codigo.toLowerCase()===codigo.toLowerCase());
