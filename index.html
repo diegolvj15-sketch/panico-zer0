@@ -138,7 +138,12 @@ nav.mainnav{display:flex;flex-direction:column;gap:2px;margin-top:6px;}
 .tag-main{flex:1;min-width:0;cursor:pointer;}
 .tag-code{font-family:var(--font-mono);font-weight:600;font-size:13px;color:var(--primary-dark);}
 .tag-name{font-size:14.5px;font-weight:600;margin-top:1px;}
+.tag-point{font-size:12.5px;color:var(--ink-soft);margin-top:3px;overflow-wrap:anywhere;}
 .tag-meta{font-size:12px;color:var(--ink-soft);margin-top:3px;display:flex;gap:10px;flex-wrap:wrap;}
+.list-search{margin:0 0 14px;}
+.list-search input{width:100%;padding:11px 13px;border:1px solid var(--line);border-radius:8px;background:var(--surface);font:inherit;font-size:13.5px;color:var(--ink);}
+.list-search input:focus{outline:2px solid var(--primary);outline-offset:1px;}
+.list-result-count{font-size:12px;color:var(--ink-soft);margin:-7px 0 12px;}
 .tag-status{font-size:11.5px;font-weight:600;padding:3px 9px;border-radius:20px;white-space:nowrap;}
 .st-ok .tag-status{background:var(--ok-bg);color:var(--ok);}
 .st-warn .tag-status{background:var(--warn-bg);color:var(--warn);}
@@ -738,23 +743,6 @@ async function supaPost(table,body){ return supa('POST',table,body); }
 async function supaPatch(table,body,params){ return supa('PATCH',table,body,params); }
 async function supaDelete(table,params){ return supa('DELETE',table,null,params); }
 
-// Executa uma função transacional no Supabase e devolve o resultado.
-async function supaRpc(functionName, body){
-  const token=await ensureAccessToken();
-  const url=SUPA_URL+'/rest/v1/rpc/'+functionName;
-  const makeOptions=(accessToken)=>({
-    method:'POST',
-    headers:{...authHeaders(accessToken),'Content-Type':'application/json','Accept':'application/json'},
-    body:JSON.stringify(body||{})
-  });
-  let r=await fetch(url,makeOptions(token));
-  if(r.status===401 && await refreshAuthSession()){
-    r=await fetch(url,makeOptions(AUTH_SESSION.access_token));
-  }
-  if(!r.ok){ const t=await r.text(); throw new Error('Supabase RPC '+functionName+': '+t); }
-  return r.json();
-}
-
 /* ---------- STORAGE (localStorage como cache + Supabase como fonte de verdade) ---------- */
 const DB_KEY = 'ext_app_v1';
 
@@ -865,27 +853,12 @@ function hideSyncStatus(){ if(_syncEl) _syncEl.style.display='none'; }
 
 function uid(){ return 'id'+Date.now().toString(36)+Math.random().toString(36).slice(2,8); }
 
-// O código é reservado e o equipamento é inserido na mesma transação
-// no banco. Assim, dois dispositivos não recebem a mesma numeração.
-async function cadastrarExtintorNoSupabase(ext){
-  const payload={
-    id:ext.id,
-    local_id:ext.localId||null,
-    tipo:ext.tipo,
-    capacidade:ext.capacidade||null,
-    numero_serie:ext.numeroSerie||null,
-    fabricante:ext.fabricante||null,
-    data_fabricacao:ext.dataFabricacao||null,
-    data_ultima_recarga_anual:ext.dataUltimaRecargaAnual||null,
-    data_ultimo_hidrostatico:ext.dataUltimoHidrostatico||null,
-    ponto_instalacao:ext.pontoInstalacao||null,
-    data_cadastro:ext.dataCadastro||todayISO()
-  };
-  const row=await supaRpc('cadastrar_extintor', {p_extintor:payload});
-  const salvo=rowToLocal(row);
-  DB.seq=Math.max(DB.seq||0, Number(String(salvo.codigo).replace(/^EXT-/i,''))||0);
+async function nextCodigo(){
+  DB.seq=(DB.seq||0)+1;
+  const novoSeq=DB.seq;
+  try{ await supaPatch('configuracoes',{valor:String(novoSeq)},'chave=eq.seq'); }catch(e){}
   saveDBLocal();
-  return salvo;
+  return 'EXT-'+String(novoSeq).padStart(4,'0');
 }
 
 // ---- CRUD LOCAL → salva localmente e sobe para o Supabase ----
@@ -1129,16 +1102,9 @@ function nav(view, params){ ROUTE = {view, ...params}; location.hash = view; ren
 // #inspecao-form/EXT-0001 → {view:'inspecao-form', id: id_do_extintor}
 function parseHash(hash){
   const raw = (hash || '').replace(/^#/, '') || 'dashboard';
-  // QR novo: identifica o cadastro pelo ID interno, que nunca se repete.
-  const idMatch=raw.match(/^e\/(.+)$/);
-  if(idMatch){
-    const id=decodeURIComponent(idMatch[1]).trim();
-    const ext=DB.extintores.find(e=>e.id===id);
-    if(ext) return {view:'inspecao-form',id:ext.id};
-    return {view:'inspecao',_notFound:'ID '+id};
-  }
-  // Compatibilidade com QRs antigos: #i/EXT-0001 e #inspecao-form/EXT-0001.
+  // formato novo do QR: #i/EXT-0001
   let qrMatch = raw.match(/^i\/(.+)$/);
+  // compatibilidade com QRs antigos: #inspecao-form/EXT-0001
   if(!qrMatch) qrMatch = raw.match(/^inspecao-form\/(.+)$/);
   if(qrMatch){
     const codigo = decodeURIComponent(qrMatch[1]).trim();
@@ -1393,6 +1359,7 @@ function tagRow(ext, statusObj){
       <div class="tag-hole"></div><div class="tag-main">
         <div class="tag-code">${ext.codigo} <span class="badge-type">${TIPOS[ext.tipo]?.label.split(' (')[1]?.replace(')','')||ext.tipo}</span></div>
         <div class="tag-name">${local?local.nome:'Sem local'}</div>
+        <div class="tag-point">Ponto: ${ext.pontoInstalacao||'Não informado'}</div>
         <div class="tag-meta"><span>Em manutenção desde ${fmtDate(m.enviadoEm)}</span><span>${m.motivo||'Motivo não informado'}</span></div>
       </div><div class="tag-status">Em manutenção</div>
     </div>`;
@@ -1404,6 +1371,7 @@ function tagRow(ext, statusObj){
     <div class="tag-main">
       <div class="tag-code">${ext.codigo} <span class="badge-type">${TIPOS[ext.tipo]?.label.split(' (')[1]?.replace(')','')||ext.tipo}</span></div>
       <div class="tag-name">${local? local.nome : 'Sem local'}</div>
+      <div class="tag-point">Ponto: ${ext.pontoInstalacao||'Não informado'}</div>
       <div class="tag-meta"><span>${statusObj.label}</span><span>${statusObj.proxima? fmtDate(statusObj.proxima):'—'} ${diasTxt?('· '+diasTxt):''}</span></div>
     </div>
     <div class="tag-status">${STATUS_LABEL[st]}</div>
@@ -1484,6 +1452,9 @@ function openLocalForm(local){
 }
 
 /* ================= MANGUEIRAS ================= */
+function normalizarTextoBusca(valor){
+  return String(valor||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().trim();
+}
 function renderMangueiras(){
   const mangs=[...(DB.mangueiras||[])].sort((a,b)=>a.codigo.localeCompare(b.codigo));
   document.getElementById('content').innerHTML=`
@@ -1492,35 +1463,47 @@ function renderMangueiras(){
       <button class="btn btn-primary" id="btn-add-mang" ${DB.locais.length===0?'disabled title="Cadastre um local primeiro"':''}>${ICONS.plus}Nova mangueira</button>
     </div>
     ${DB.locais.length===0 ? `<div class="panel" style="margin-bottom:16px;color:var(--ink-soft);font-size:13.5px;">Cadastre um <b>local</b> antes de adicionar mangueiras.</div>`:''}
-    <div id="mang-list">
-      ${mangs.length===0 ? emptyState('Nenhuma mangueira cadastrada ainda.', ICONS.ext) : mangs.map(m=>{
-        const local=DB.locais.find(l=>l.id===m.localId);
-        const st=statusMangueira(m);
-        return `<div class="tag st-${st.status}" data-mang="${m.id}" style="cursor:pointer;align-items:flex-start;">
-          <div class="tag-hole"></div><div class="tag-main">
-            <div class="tag-code">${m.codigo} <span class="badge-type">${m.tipo}</span></div>
-            <div class="tag-name">${local?local.nome:'Sem local'}</div>
-            <div class="tag-meta"><span>${m.metragem} m</span><span>${m.pontoInstalacao||'Sem ponto informado'}</span><span>${st.label}${st.proxima?' · '+fmtDate(st.proxima):''}</span></div>
-          </div>
-          <div class="tag-status">${STATUS_LABEL[st.status]}</div>
-          </div>
-          <div class="tag-actions"><button class="btn btn-line btn-sm act-edit">${ICONS.edit}</button><button class="btn btn-danger btn-sm act-del">${ICONS.trash}</button></div>
-        </div>`;
-      }).join('')}
-    </div>`;
+    <div class="list-search"><input type="search" id="mang-search" placeholder="Buscar por código, local ou ponto de instalação..." autocomplete="off" aria-label="Buscar mangueiras por código, local ou ponto de instalação"></div>
+    <div class="list-result-count" id="mang-result-count">${mangs.length} resultado(s)</div>
+    <div id="mang-list"></div>`;
   document.getElementById('btn-add-mang').onclick=()=>openMangueiraForm();
-  document.querySelectorAll('[data-mang]').forEach(row=>{
-    const id=row.dataset.mang;
-    row.querySelector('.tag-main').onclick=()=>nav('mangueira-detalhe',{id});
-    row.querySelector('.act-edit').onclick=(e)=>{e.stopPropagation();openMangueiraForm(DB.mangueiras.find(m=>m.id===id));};
-    row.querySelector('.act-del').onclick=(e)=>{e.stopPropagation();
-      const m=DB.mangueiras.find(x=>x.id===id);
-      confirmModal('Excluir mangueira',`Excluir ${m.codigo} e todo o histórico de inspeções vinculado? Esta ação não pode ser desfeita.`,async()=>{
-        DB.mangueiras=DB.mangueiras.filter(x=>x.id!==id); DB.inspecoesMangueiras=(DB.inspecoesMangueiras||[]).filter(i=>i.mangueiraId!==id);
-        await excluirMangueira(id); nav('mangueiras'); toast('Mangueira excluída.');
-      });
-    };
-  });
+  function renderLista(filtro=''){
+    const termo=normalizarTextoBusca(filtro);
+    const filtradas=mangs.filter(m=>{
+      const local=DB.locais.find(l=>l.id===m.localId);
+      return !termo || [m.codigo,local?.nome,m.pontoInstalacao,m.tipo,m.metragem].some(v=>normalizarTextoBusca(v).includes(termo));
+    });
+    document.getElementById('mang-result-count').textContent=`${filtradas.length} de ${mangs.length} mangueira(s)`;
+    document.getElementById('mang-list').innerHTML=filtradas.length ? filtradas.map(m=>{
+      const local=DB.locais.find(l=>l.id===m.localId);
+      const st=statusMangueira(m);
+      return `<div class="tag st-${st.status}" data-mang="${m.id}" style="cursor:pointer;align-items:flex-start;">
+        <div class="tag-hole"></div><div class="tag-main">
+          <div class="tag-code">${m.codigo} <span class="badge-type">${m.tipo}</span></div>
+          <div class="tag-name">${local?local.nome:'Sem local'}</div>
+          <div class="tag-point">Ponto: ${m.pontoInstalacao||'Não informado'}</div>
+          <div class="tag-meta"><span>${m.metragem} m</span><span>${st.label}${st.proxima?' · '+fmtDate(st.proxima):''}</span></div>
+        </div>
+        <div class="tag-status">${STATUS_LABEL[st.status]}</div>
+        <div class="tag-actions"><button class="btn btn-line btn-sm act-edit" type="button" aria-label="Editar ${m.codigo}">${ICONS.edit}</button><button class="btn btn-danger btn-sm act-del" type="button" aria-label="Excluir ${m.codigo}">${ICONS.trash}</button></div>
+      </div>`;
+    }).join('') : emptyState(termo?'Nenhuma mangueira encontrada.':'Nenhuma mangueira cadastrada ainda.',ICONS.ext);
+    document.querySelectorAll('#mang-list [data-mang]').forEach(row=>{
+      const id=row.dataset.mang;
+      row.querySelector('.tag-main').onclick=()=>nav('mangueira-detalhe',{id});
+      row.querySelector('.act-edit').onclick=(e)=>{e.stopPropagation();openMangueiraForm(DB.mangueiras.find(m=>m.id===id));};
+      row.querySelector('.act-del').onclick=(e)=>{e.stopPropagation();
+        const m=DB.mangueiras.find(x=>x.id===id);
+        confirmModal('Excluir mangueira',`Excluir ${m.codigo} e todo o histórico de inspeções vinculado? Esta ação não pode ser desfeita.`,async()=>{
+          DB.mangueiras=DB.mangueiras.filter(x=>x.id!==id);
+          DB.inspecoesMangueiras=(DB.inspecoesMangueiras||[]).filter(i=>i.mangueiraId!==id);
+          await excluirMangueira(id); nav('mangueiras'); toast('Mangueira excluída.');
+        });
+      };
+    });
+  }
+  renderLista();
+  document.getElementById('mang-search').oninput=e=>renderLista(e.target.value);
 }
 function openMangueiraForm(existing){
   const isEdit=!!existing, root=document.getElementById('modalroot');
@@ -1567,24 +1550,32 @@ function renderMangueiraInspecao(id){
 
 /* ================= EXTINTORES ================= */
 function renderExtintores(){
-  const exts = [...DB.extintores].sort((a,b)=> a.codigo.localeCompare(b.codigo));
-  document.getElementById('content').innerHTML = `
+  const exts=[...DB.extintores].sort((a,b)=>a.codigo.localeCompare(b.codigo));
+  document.getElementById('content').innerHTML=`
     <div class="page-head">
       <div><div class="eyebrow">Cadastro</div><h1>Extintores</h1><div class="sub">${exts.length} equipamento${exts.length!==1?'s':''} cadastrado${exts.length!==1?'s':''}</div></div>
       <button class="btn btn-primary" id="btn-add-ext" ${DB.locais.length===0?'disabled title="Cadastre um local primeiro"':''}>${ICONS.plus}Novo extintor</button>
     </div>
     ${DB.locais.length===0 ? `<div class="panel" style="margin-bottom:16px;color:var(--ink-soft);font-size:13.5px;">Cadastre um <b>local</b> antes de adicionar extintores.</div>`:''}
-    <div id="ext-list">
-      ${exts.length===0 ? emptyState('Nenhum extintor cadastrado ainda.', ICONS.ext) :
-        exts.map(e=> tagRow(e, [statusMensal(e),statusAnual(e),statusHidro(e)].sort((a,b)=>(a.dias??9999)-(b.dias??9999))[0]) ).join('')}
-    </div>
-  `;
+    <div class="list-search"><input type="search" id="ext-search" placeholder="Buscar por código, local ou ponto de instalação..." autocomplete="off" aria-label="Buscar extintores por código, local ou ponto de instalação"></div>
+    <div class="list-result-count" id="ext-result-count">${exts.length} resultado(s)</div>
+    <div id="ext-list"></div>`;
   document.getElementById('btn-add-ext').onclick=()=>nav('extintor-novo');
-  document.querySelectorAll('.tag[data-ext]').forEach(t=>{
-    t.querySelector('.tag-main').onclick=()=> nav('extintor-detalhe',{id:t.dataset.ext});
-  });
+  function renderLista(filtro=''){
+    const termo=normalizarTextoBusca(filtro);
+    const filtrados=exts.filter(e=>{
+      const local=DB.locais.find(l=>l.id===e.localId);
+      return !termo || [e.codigo,local?.nome,e.pontoInstalacao,TIPOS[e.tipo]?.label,e.tipo].some(v=>normalizarTextoBusca(v).includes(termo));
+    });
+    document.getElementById('ext-result-count').textContent=`${filtrados.length} de ${exts.length} extintor(es)`;
+    document.getElementById('ext-list').innerHTML=filtrados.length
+      ? filtrados.map(e=>tagRow(e,[statusMensal(e),statusAnual(e),statusHidro(e)].sort((a,b)=>(a.dias??9999)-(b.dias??9999))[0])).join('')
+      : emptyState(termo?'Nenhum extintor encontrado.':'Nenhum extintor cadastrado ainda.',ICONS.ext);
+    bindTagClicks();
+  }
+  renderLista();
+  document.getElementById('ext-search').oninput=e=>renderLista(e.target.value);
 }
-
 function renderExtintorForm(existing){
   const isEdit = !!existing;
   document.getElementById('content').innerHTML = `
@@ -1649,20 +1640,12 @@ function renderExtintorForm(existing){
       await atualizarExtintor(existing);
       toast('Extintor atualizado.'); nav('extintor-detalhe',{id:existing.id});
     } else {
-      const novo = {id:uid(), dataCadastro:todayISO(), ...data};
-      const btn=document.getElementById('btn-save-ext');
-      btn.disabled=true; btn.textContent='Cadastrando…';
-      try{
-        const salvo=await cadastrarExtintorNoSupabase(novo);
-        DB.extintores.push(salvo);
-        saveDBLocal();
-        toast('Extintor '+salvo.codigo+' cadastrado.');
-        nav('extintor-qr',{id:salvo.id, fresh:true});
-      }catch(err){
-        console.error('Falha ao cadastrar extintor:',err);
-        toast('Não foi possível cadastrar o extintor. Nenhum código foi consumido. Verifique a conexão e tente novamente.');
-        btn.disabled=false; btn.textContent='Cadastrar e gerar QR Code';
-      }
+      const codigo = await nextCodigo();
+      const novo = {id:uid(), codigo, dataCadastro:todayISO(), ...data};
+      DB.extintores.push(novo);
+      await salvarExtintor(novo);
+      toast('Extintor cadastrado.');
+      nav('extintor-qr',{id:novo.id, fresh:true});
     }
   };
 }
@@ -1764,8 +1747,8 @@ function qrSvg(text, cellSize){
    que a câmera nativa do celular abra diretamente o formulário. */
 const APP_BASE_URL = 'https://diegolvj15-sketch.github.io/panico-zer0';
 
-function qrUrlParaExtintor(id){
-  return APP_BASE_URL + '#e/' + encodeURIComponent(id);
+function qrUrlParaExtintor(codigo){
+  return APP_BASE_URL + '#i/' + encodeURIComponent(codigo);
 }
 function renderExtintorQR(id, fresh){
   const ext = DB.extintores.find(e=>e.id===id);
@@ -1779,7 +1762,7 @@ function renderExtintorQR(id, fresh){
       <button class="btn btn-primary" id="btn-print">${ICONS.print}Imprimir etiqueta</button>
     </div>
     <div class="printtag" style="width:220px;">
-      <div class="qr-inner">${qrSvg(qrUrlParaExtintor(ext.id), 6)}</div>
+      <div class="qr-inner">${qrSvg(qrUrlParaExtintor(ext.codigo), 6)}</div>
       <div class="pt-code">${ext.codigo}</div>
       <div class="pt-name">${local?local.nome:''}</div>
       <div class="pt-org">${DB.org} · Combate a incêndio</div>
@@ -1813,7 +1796,7 @@ function renderQRCodesPage(){
         ${exts.map(e=>{
           const local = DB.locais.find(l=>l.id===e.localId);
           return `<div class="printtag">
-            ${qrSvg(qrUrlParaExtintor(e.id),4)}
+            ${qrSvg(qrUrlParaExtintor(e.codigo),4)}
             <div class="pt-code">${e.codigo}</div>
             <div class="pt-name">${local?local.nome:''}</div>
             <div class="pt-org">${DB.org} · Combate a incêndio</div>
@@ -1921,7 +1904,7 @@ function renderInspecaoHub(){
           const u=new URL(texto); const parsed=parseHash(u.hash);
           if(parsed.view==='inspecao-form'&&parsed.id){stopScanner();scanning=false;toast('Extintor identificado.');nav('inspecao-form',{id:parsed.id});return;}
           if(parsed.view==='mangueira-inspecao'&&parsed.id){stopScanner();scanning=false;toast('Mangueira identificada.');nav('mangueira-inspecao',{id:parsed.id});return;}
-          const m=u.hash.match(/^#(?:i|inspecao-form|m|e)\/(.+)$/); if(m) codigo=decodeURIComponent(m[1]);
+          const m=u.hash.match(/^#(?:i|inspecao-form|m)\/(.+)$/); if(m) codigo=decodeURIComponent(m[1]);
         }catch(e){}
         const found=DB.extintores.find(e=>e.codigo.toLowerCase()===codigo.toLowerCase());
         const foundMang=(DB.mangueiras||[]).find(m=>m.codigo.toLowerCase()===codigo.toLowerCase());
