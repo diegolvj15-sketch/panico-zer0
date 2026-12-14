@@ -2267,7 +2267,7 @@ function renderRelatorioManutencao(){
     return `<tr><td><b>${r.codigo}</b><br><span style="font-size:11px;color:var(--ink-faint);">${r.tipo}</span></td><td>${local}</td><td>${r.ponto||'—'}</td><td>${r.tipoInfo}<br>${r.capacidade}</td><td>${fmtDate(r.data)}</td><td>${situ}</td></tr>`;
   }).join('');
   document.getElementById('content').innerHTML=`
-    <div class="page-head report-head"><div><div class="eyebrow">Relatório</div><h1>Manutenção anual</h1><div class="sub">Extintores e mangueiras vencidos ou com vencimento nos próximos 30 dias · ${fmtDate(todayISO())}</div></div><button class="btn btn-primary no-print" id="btn-export-pdf">${ICONS.print}Exportar PDF</button></div>
+    <div class="page-head report-head"><div><div class="eyebrow">Relatório</div><h1>Manutenção anual</h1><div class="sub">Extintores e mangueiras vencidos ou com vencimento nos próximos 30 dias · ${fmtDate(todayISO())}</div></div><div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end;"><button type="button" class="btn btn-line no-print" id="btn-reset-sort">Restaurar ordenação</button><button class="btn btn-primary no-print" id="btn-export-pdf">${ICONS.print}Exportar PDF</button></div></div>
     <div class="report-summary"><div class="box"><div class="num">${rows.length}</div><div class="lbl">Equipamentos no relatório</div></div><div class="box"><div class="num">${vencidos}</div><div class="lbl">Manutenção vencida</div></div><div class="box"><div class="num">${proximos}</div><div class="lbl">Vencendo em até 30 dias</div></div></div>
     <div class="panel">${rows.length===0?emptyState('Nenhum extintor ou mangueira com manutenção anual vencida ou vencendo nos próximos 30 dias.',ICONS.insp):`<table class="report-table" id="annual-maint-table"><thead><tr>${header('equipamento','Equipamento')}${header('local','Local')}${header('ponto','Ponto de instalação')}${header('tipo','Tipo / capacidade')}${header('data','Manutenção / teste base')}${header('situacao','Situação')}</tr></thead><tbody id="annual-maint-tbody">${renderRows(sortRows())}</tbody></table>`}</div>
     <div class="section-title" style="margin-top:24px;">Equipamentos em manutenção <span class="count">${maintRows.length}</span></div>
@@ -2292,6 +2292,12 @@ function renderRelatorioManutencao(){
     updateSortIndicators();
   }));
   updateSortIndicators();
+  document.getElementById('btn-reset-sort').addEventListener('click',()=>{
+    sortCriteria=[{key:'local',direction:1},{key:'equipamento',direction:1}];
+    const tbody=document.getElementById('annual-maint-tbody');
+    if(tbody) tbody.innerHTML=renderRows(sortRows());
+    updateSortIndicators();
+  });
   document.getElementById('btn-export-pdf').onclick=()=>window.print();
 }
 
