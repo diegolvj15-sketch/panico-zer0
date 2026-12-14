@@ -2260,7 +2260,7 @@ function renderRelatorioManutencao(){
   });
   const maintRows=DB.extintores.filter(e=>estaEmManutencao(e));
   const vencidos=rows.filter(r=>r.status.status==='danger').length, proximos=rows.filter(r=>r.status.status==='warn').length;
-  const header=(key,label)=>{const index=sortCriteria.findIndex(c=>c.key===key);const criterion=index>=0?sortCriteria[index]:null;const mark=criterion?`${index+1} ${criterion.direction===1?'↑':'↓'}`:'↕';return `<th><button type="button" class="report-sort" data-sort="${key}" aria-label="Ordenar por ${label}">${label} <span class="sort-indicator" aria-hidden="true">${mark}</span></button></th>`;};
+  const header=(key,label)=>{const index=sortCriteria.findIndex(c=>c.key===key);const criterion=index>=0?sortCriteria[index]:null;const mark=criterion?(criterion.direction===1?'↑':'↓'):'↕';return `<th><button type="button" class="report-sort" data-sort="${key}" aria-label="Ordenar por ${label}">${label} <span class="sort-indicator" aria-hidden="true">${mark}</span></button></th>`;};
   const renderRows = list => list.map(r=>{
     const local=localNome(r), s=r.status;
     const situ=s.status==='danger'?`<span class="report-status danger">VENCIDA</span>`:`<span class="report-status warn">VENCE EM ${s.dias} DIA${s.dias===1?'':'S'}</span>`;
@@ -2277,9 +2277,9 @@ function renderRelatorioManutencao(){
   const updateSortIndicators=()=>document.querySelectorAll('#annual-maint-table .report-sort').forEach(btn=>{
     const index=sortCriteria.findIndex(c=>c.key===btn.dataset.sort);
     const criterion=index>=0?sortCriteria[index]:null;
-    btn.querySelector('.sort-indicator').textContent=criterion?`${index+1} ${criterion.direction===1?'↑':'↓'}`:'↕';
-    const label=btn.textContent.replace(/[↑↓↕0-9]/g,'').trim();
-    btn.setAttribute('aria-label',`Ordenar por ${label}${criterion?`, prioridade ${index+1}, ${criterion.direction===1?'crescente':'decrescente'}`:''}`);
+    btn.querySelector('.sort-indicator').textContent=criterion?(criterion.direction===1?'↑':'↓'):'↕';
+    const label=btn.textContent.replace(/[↑↓↕]/g,'').trim();
+    btn.setAttribute('aria-label',`Ordenar por ${label}${criterion?`, ${criterion.direction===1?'crescente':'decrescente'}`:''}`);
   });
   document.querySelectorAll('#annual-maint-table .report-sort').forEach(btn=>btn.addEventListener('click',()=>{
     const key=btn.dataset.sort;
