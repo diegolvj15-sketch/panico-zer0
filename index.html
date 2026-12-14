@@ -212,6 +212,9 @@ nav.mainnav{display:flex;flex-direction:column;gap:2px;margin-top:6px;}
 
 .report-table{width:100%;border-collapse:collapse;font-size:12px;}
 .report-table th{background:var(--primary);color:#fff;text-align:left;padding:8px 7px;font-weight:600;}
+.report-sort{appearance:none;border:0;background:transparent;color:inherit;font:inherit;font-weight:600;padding:0;cursor:pointer;text-align:left;white-space:normal;}
+.report-sort:hover{text-decoration:underline;}
+.report-sort:focus-visible{outline:2px solid #fff;outline-offset:3px;border-radius:2px;}
 .report-table td{border-bottom:1px solid var(--line);padding:8px 7px;vertical-align:top;}
 .report-table tr:last-child td{border-bottom:none;}
 .report-status{font-weight:700;font-size:10.5px;padding:3px 7px;border-radius:12px;display:inline-block;margin-left:5px;}
@@ -2232,19 +2235,43 @@ function renderManutencao(){
 function renderRelatorioManutencao(){
   const rowsExt = DB.extintores.filter(e=>!estaEmManutencao(e)).map(e=>({tipo:'Extintor',codigo:e.codigo,localId:e.localId,ponto:e.pontoInstalacao||'',tipoInfo:TIPOS[e.tipo]?.label||e.tipo,capacidade:e.capacidade||'—',data:e.dataUltimaRecargaAnual||e.dataCadastro,status:statusAnual(e)})).filter(r=>r.status.status==='danger'||r.status.status==='warn');
   const rowsMang = (DB.mangueiras||[]).map(m=>({tipo:'Mangueira',codigo:m.codigo,localId:m.localId,ponto:m.pontoInstalacao||'',tipoInfo:m.tipo,capacidade:m.metragem+' m',data:m.dataUltimoTeste,status:statusMangueira(m)})).filter(r=>r.status.status==='danger'||r.status.status==='warn');
-  const rows=[...rowsExt,...rowsMang].sort((a,b)=>(a.status.dias??-9999)-(b.status.dias??-9999));
+  const rows=[...rowsExt,...rowsMang];
+  const localNome = r => DB.locais.find(l=>l.id===r.localId)?.nome || 'Sem local';
+  const compareText = (a,b) => String(a??'').localeCompare(String(b??''),'pt-BR',{numeric:true,sensitivity:'base'});
+  const compareCodigo = (a,b) => compareText(a.codigo,b.codigo);
+  const compareLocal = (a,b) => compareText(localNome(a),localNome(b));
+  let sortKey='local', sortDirection=1;
+  const sortRows = () => [...rows].sort((a,b)=>{
+    let result=0;
+    if(sortKey==='equipamento') result=compareCodigo(a,b);
+    else if(sortKey==='local') result=compareLocal(a,b);
+    else if(sortKey==='ponto') result=compareText(a.ponto,b.ponto);
+    else if(sortKey==='tipo') result=compareText(a.tipoInfo+' '+a.capacidade,b.tipoInfo+' '+b.capacidade);
+    else if(sortKey==='data') result=compareText(a.data,b.data);
+    else if(sortKey==='situacao') result=(a.status.status==='danger'?0:1)-(b.status.status==='danger'?0:1) || ((a.status.dias??999999)-(b.status.dias??999999));
+    if(result!==0) return result*sortDirection;
+    if(sortKey!=='local'){result=compareLocal(a,b);if(result!==0)return result;}
+    return compareCodigo(a,b);
+  });
   const maintRows=DB.extintores.filter(e=>estaEmManutencao(e));
   const vencidos=rows.filter(r=>r.status.status==='danger').length, proximos=rows.filter(r=>r.status.status==='warn').length;
+  const header=(key,label)=>`<th><button type="button" class="report-sort" data-sort="${key}" aria-label="Ordenar por ${label}">${label} <span class="sort-indicator" aria-hidden="true">${sortKey===key?(sortDirection===1?'↑':'↓'):'↕'}</span></button></th>`;
+  const renderRows = list => list.map(r=>{
+    const local=localNome(r), s=r.status;
+    const situ=s.status==='danger'?`<span class="report-status danger">VENCIDA</span>`:`<span class="report-status warn">VENCE EM ${s.dias} DIA${s.dias===1?'':'S'}</span>`;
+    return `<tr><td><b>${r.codigo}</b><br><span style="font-size:11px;color:var(--ink-faint);">${r.tipo}</span></td><td>${local}</td><td>${r.ponto||'—'}</td><td>${r.tipoInfo}<br>${r.capacidade}</td><td>${fmtDate(r.data)}</td><td>${situ}</td></tr>`;
+  }).join('');
   document.getElementById('content').innerHTML=`
     <div class="page-head report-head"><div><div class="eyebrow">Relatório</div><h1>Manutenção anual</h1><div class="sub">Extintores e mangueiras vencidos ou com vencimento nos próximos 30 dias · ${fmtDate(todayISO())}</div></div><button class="btn btn-primary no-print" id="btn-export-pdf">${ICONS.print}Exportar PDF</button></div>
     <div class="report-summary"><div class="box"><div class="num">${rows.length}</div><div class="lbl">Equipamentos no relatório</div></div><div class="box"><div class="num">${vencidos}</div><div class="lbl">Manutenção vencida</div></div><div class="box"><div class="num">${proximos}</div><div class="lbl">Vencendo em até 30 dias</div></div></div>
-    <div class="panel">${rows.length===0?emptyState('Nenhum extintor ou mangueira com manutenção anual vencida ou vencendo nos próximos 30 dias.',ICONS.insp):`<table class="report-table"><thead><tr><th>Equipamento</th><th>Local</th><th>Ponto de instalação</th><th>Tipo / capacidade</th><th>Manutenção / teste base</th><th>Situação</th></tr></thead><tbody>${rows.map(r=>{const local=DB.locais.find(l=>l.id===r.localId);const s=r.status;const situ=s.status==='danger'?`<span class="report-status danger">VENCIDA</span>`:`<span class="report-status warn">VENCE EM ${s.dias} DIA${s.dias===1?'':'S'}</span>`;return `<tr><td><b>${r.codigo}</b><br><span style="font-size:11px;color:var(--ink-faint);">${r.tipo}</span></td><td>${local?local.nome:'Sem local'}</td><td>${r.ponto||'—'}</td><td>${r.tipoInfo}<br>${r.capacidade}</td><td>${fmtDate(r.data)}</td><td>${situ}</td></tr>`;}).join('')}</tbody></table>`}</div>
+    <div class="panel">${rows.length===0?emptyState('Nenhum extintor ou mangueira com manutenção anual vencida ou vencendo nos próximos 30 dias.',ICONS.insp):`<table class="report-table" id="annual-maint-table"><thead><tr>${header('equipamento','Equipamento')}${header('local','Local')}${header('ponto','Ponto de instalação')}${header('tipo','Tipo / capacidade')}${header('data','Manutenção / teste base')}${header('situacao','Situação')}</tr></thead><tbody id="annual-maint-tbody">${renderRows(sortRows())}</tbody></table>`}</div>
     <div class="section-title" style="margin-top:24px;">Equipamentos em manutenção <span class="count">${maintRows.length}</span></div>
-    <div class="panel">
-      ${maintRows.length===0?emptyState('Nenhum extintor atualmente em manutenção.',ICONS.insp):`<table class="report-table"><thead><tr><th>Equipamento</th><th>Local</th><th>Ponto</th><th>Motivo</th><th>Enviado em</th><th>Situação</th></tr></thead><tbody>${maintRows.map(e=>{const m=manutencaoAtual(e),l=DB.locais.find(x=>x.id===e.localId);return `<tr><td><b>${e.codigo}</b></td><td>${l?l.nome:'Sem local'}</td><td>${e.pontoInstalacao||'—'}</td><td>${m.motivo||'—'}</td><td>${fmtDate(m.enviadoEm)}</td><td><span class="report-status" style="background:#E8F0FA;color:#3B6EA8;">EM MANUTENÇÃO</span></td></tr>`;}).join('')}</tbody></table>`}
-    </div>
+    <div class="panel">${maintRows.length===0?emptyState('Nenhum extintor atualmente em manutenção.',ICONS.insp):`<table class="report-table"><thead><tr><th>Equipamento</th><th>Local</th><th>Ponto</th><th>Motivo</th><th>Enviado em</th><th>Situação</th></tr></thead><tbody>${maintRows.map(e=>{const m=manutencaoAtual(e),l=DB.locais.find(x=>x.id===e.localId);return `<tr><td><b>${e.codigo}</b></td><td>${l?l.nome:'Sem local'}</td><td>${e.pontoInstalacao||'—'}</td><td>${m.motivo||'—'}</td><td>${fmtDate(m.enviadoEm)}</td><td><span class="report-status" style="background:#E8F0FA;color:#3B6EA8;">EM MANUTENÇÃO</span></td></tr>`;}).join('')}</tbody></table>`}</div>
     <div style="font-size:11px;color:var(--ink-faint);margin-top:10px;line-height:1.5;"><b>Critério:</b> manutenção anual de extintores e mangueiras. Para mangueiras, a data base é o último teste hidrostático cadastrado.</div>
   `;
+  const updateSortIndicators=()=>document.querySelectorAll('#annual-maint-table .report-sort').forEach(btn=>{const active=btn.dataset.sort===sortKey;btn.querySelector('.sort-indicator').textContent=active?(sortDirection===1?'↑':'↓'):'↕';btn.setAttribute('aria-label',`Ordenar por ${btn.textContent.replace(/[↑↓↕]/g,'').trim()}${active?(sortDirection===1?', crescente':', decrescente'):''}`);});
+  document.querySelectorAll('#annual-maint-table .report-sort').forEach(btn=>btn.addEventListener('click',()=>{const key=btn.dataset.sort;if(sortKey===key)sortDirection*=-1;else{sortKey=key;sortDirection=1;}const tbody=document.getElementById('annual-maint-tbody');if(tbody)tbody.innerHTML=renderRows(sortRows());updateSortIndicators();}));
+  updateSortIndicators();
   document.getElementById('btn-export-pdf').onclick=()=>window.print();
 }
 
